@@ -1,0 +1,656 @@
+{
+  "name": "Ingesta RAG Moodle UTN v2",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule-001",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "rootFolderId",
+              "value": "18YbblCchD7-OehJfejXnT_OjBs1z0fw_",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "errorChatId",
+              "value": "1415649706",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-001",
+      "name": "Configure Root Folder",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "queryString": "unidad",
+        "returnAll": true,
+        "filter": {
+          "driveId": {
+            "__rl": true,
+            "mode": "list",
+            "value": "My Drive"
+          },
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "={{ $json.rootFolderId }}"
+          },
+          "whatToSearch": "folders"
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name"
+          ]
+        }
+      },
+      "id": "drive-list-units-001",
+      "name": "List Unit Folders",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        540,
+        400
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "jCCRX6ZTZtLkhVwG",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resuelve metadata de la unidad por carpeta y la propaga al flujo.\n// Usa regex estricta /unidad\\s*(\\d+)/i para evitar falsos positivos.\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const folder = items[i].json;\n  const folderName = String(folder.name || '');\n  const m = folderName.match(/unidad\\s*(\\d+)/i);\n  out.push({\n    json: {\n      folderId: folder.id,\n      folderName,\n      unidad: m ? m[1] : 'unknown',\n      unidadNombre: folderName,\n    },\n    pairedItem: { item: i },\n  });\n}\nreturn out;"
+      },
+      "id": "code-prepare-unit-001",
+      "name": "Prepare Unit Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "queryString": "mimeType='application/pdf'",
+        "returnAll": true,
+        "filter": {
+          "driveId": {
+            "__rl": true,
+            "mode": "list",
+            "value": "My Drive"
+          },
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "={{ $json.folderId }}"
+          },
+          "whatToSearch": "files"
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType",
+            "modifiedTime",
+            "webViewLink"
+          ]
+        }
+      },
+      "id": "drive-list-pdfs-001",
+      "name": "List PDFs in Unit",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        980,
+        400
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "jCCRX6ZTZtLkhVwG",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Empareja cada PDF con la metadata de su unidad padre y produce un\n// item enriquecido que viaja por todo el resto del flujo.\n// Defensa adicional: descarta archivos que no sean application/pdf.\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const pdf = items[i].json;\n  if (pdf.mimeType !== 'application/pdf') continue;\n  // El item PDF en n8n ya viene paired al folder padre que disparó este branch.\n  // Resolvemos el contexto via el nodo previo de unidad.\n  const unitCtx = $('Prepare Unit Context').itemMatching(i);\n  const unidad = unitCtx?.json?.unidad ?? 'unknown';\n  const unidadNombre = unitCtx?.json?.unidadNombre ?? '?';\n  out.push({\n    json: {\n      fileId: pdf.id,\n      fileName: pdf.name,\n      mimeType: pdf.mimeType,\n      modifiedTime: pdf.modifiedTime,\n      fileUrl: pdf.webViewLink || ('https://drive.google.com/file/d/' + pdf.id + '/view'),\n      unidad,\n      unidadNombre,\n    },\n    pairedItem: items[i].pairedItem ?? { item: i },\n  });\n}\nreturn out;"
+      },
+      "id": "code-prepare-pdf-001",
+      "name": "Prepare PDF Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Dedupe por (fileId + modifiedTime) — detecta archivos NUEVOS y MODIFICADOS.\n// IMPORTANTE: NO marca como procesados acá. El marking se hace despues del\n// Insert exitoso a Pinecone, en el nodo \"Mark as Processed\".\n// Preserva pairedItem explicitamente para que itemMatching funcione despues.\nconst staticData = $getWorkflowStaticData('global');\nconst processedMap = staticData.processedFiles || {}; // { fileId: modifiedTime }\n\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const id = item.json.fileId;\n  const mtime = item.json.modifiedTime;\n  if (processedMap[id] === mtime) continue; // ya procesado con esa version\n  out.push({\n    json: item.json,\n    pairedItem: item.pairedItem ?? { item: i },\n    binary: item.binary,\n  });\n}\nreturn out;"
+      },
+      "id": "code-filter-ingested-001",
+      "name": "Filter Already Ingested",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.fileId }}"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "drive-download-001",
+      "name": "Download PDF",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1640,
+        400
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "jCCRX6ZTZtLkhVwG",
+          "name": "Google Drive account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {
+          "joinPages": true,
+          "keepSource": "json"
+        }
+      },
+      "id": "extract-pdf-001",
+      "name": "Extract PDF Text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        1860,
+        400
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Re-inyecta el contexto de PDF (unidad, fileId, etc) que se pierde\n// cuando Drive Download reemplaza $json. Usa pairedItem -> Filter Already Ingested\n// para reconstruir la metadata original y mezclarla con el text extraido.\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const ctx = $('Filter Already Ingested').itemMatching(i);\n  if (!ctx) continue;\n  out.push({\n    json: {\n      ...ctx.json,\n      text: item.json.text || '',\n    },\n    pairedItem: item.pairedItem ?? { item: i },\n  });\n}\nreturn out;"
+      },
+      "id": "code-restore-ctx-001",
+      "name": "Restore Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ ($json.text || \"\").trim().length }}",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              },
+              "rightValue": 100
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "filter-empty-001",
+      "name": "Skip Empty PDFs",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        2300,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "pineconeIndex": {
+          "__rl": true,
+          "mode": "list",
+          "value": "moodle-utn",
+          "cachedResultName": "moodle-utn"
+        },
+        "embeddingBatchSize": 250,
+        "options": {}
+      },
+      "id": "pinecone-insert-001",
+      "name": "Insert to Pinecone",
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePinecone",
+      "typeVersion": 1.3,
+      "position": [
+        2520,
+        400
+      ],
+      "credentials": {
+        "pineconeApi": {
+          "id": "g8osAXtGEuLBJENX",
+          "name": "Pinecone account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-embedding-001"
+      },
+      "id": "gemini-embeddings-001",
+      "name": "Gemini Embeddings",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        620
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.text }}",
+        "textSplittingMode": "custom",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "unidad",
+                "value": "={{ $json.unidad }}"
+              },
+              {
+                "name": "unidadNombre",
+                "value": "={{ $json.unidadNombre }}"
+              },
+              {
+                "name": "fileId",
+                "value": "={{ $json.fileId }}"
+              },
+              {
+                "name": "fileName",
+                "value": "={{ $json.fileName }}"
+              },
+              {
+                "name": "fileUrl",
+                "value": "={{ $json.fileUrl }}"
+              },
+              {
+                "name": "modifiedTime",
+                "value": "={{ $json.modifiedTime }}"
+              },
+              {
+                "name": "ingestedAt",
+                "value": "={{ $now.toISO() }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "loader-default-001",
+      "name": "Text Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        2540,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 1200,
+        "chunkOverlap": 200,
+        "options": {}
+      },
+      "id": "chunker-recursive-001",
+      "name": "Recursive Chunker",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Marca como procesados SOLO los PDFs cuyo Insert a Pinecone fue exitoso.\n// Recupera el contexto original del PDF via pairedItem (preservado a lo\n// largo de toda la cadena anterior).\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.processedFiles) staticData.processedFiles = {};\n\nconst items = $input.all();\nconst report = [];\nfor (let i = 0; i < items.length; i++) {\n  const ctx = $('Filter Already Ingested').itemMatching(i)\n           ?? $('Restore Context').itemMatching(i);\n  if (!ctx?.json?.fileId) continue;\n  staticData.processedFiles[ctx.json.fileId] = ctx.json.modifiedTime;\n  report.push({\n    fileId: ctx.json.fileId,\n    fileName: ctx.json.fileName,\n    unidad: ctx.json.unidad,\n    modifiedTime: ctx.json.modifiedTime,\n    status: 'ok',\n  });\n}\nreturn report.map(r => ({ json: r }));"
+      },
+      "id": "code-mark-processed-001",
+      "name": "Mark as Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2740,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Construye el payload de notificacion de error.\n// Toma el item del branch de error y recupera el contexto del PDF que fallo.\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const errorMsg = item.json?.error?.message\n               || item.error?.message\n               || (typeof item.json?.error === 'string' ? item.json.error : null)\n               || 'Error desconocido';\n  let fileName = '?';\n  let unidadNombre = '?';\n  let fileUrl = null;\n  try {\n    const ctx = $('Filter Already Ingested').itemMatching(i)\n             ?? $('Prepare PDF Context').itemMatching(i);\n    if (ctx?.json) {\n      fileName = ctx.json.fileName ?? fileName;\n      unidadNombre = ctx.json.unidadNombre ?? unidadNombre;\n      fileUrl = ctx.json.fileUrl ?? null;\n    }\n  } catch (_) { /* contexto no disponible */ }\n  out.push({\n    json: {\n      chatId: '1415649706',\n      text: '\\u274C <b>Falla en ingesta RAG</b>\\n'\n          + '\\u{1F4C4} ' + fileName + '\\n'\n          + '\\u{1F4D6} ' + unidadNombre + '\\n'\n          + (fileUrl ? '\\u{1F517} ' + fileUrl + '\\n' : '')\n          + '\\u26A0\\uFE0F <code>' + String(errorMsg).slice(0, 300) + '</code>',\n    },\n  });\n}\nreturn out;"
+      },
+      "id": "code-error-payload-001",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-error-001",
+      "name": "Notify Error",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2740,
+        180
+      ],
+      "webhookId": "rag-error-notify-001",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Configure Root Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure Root Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Root Folder": {
+      "main": [
+        [
+          {
+            "node": "List Unit Folders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Unit Folders": {
+      "main": [
+        [
+          {
+            "node": "Prepare Unit Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Unit Context": {
+      "main": [
+        [
+          {
+            "node": "List PDFs in Unit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List PDFs in Unit": {
+      "main": [
+        [
+          {
+            "node": "Prepare PDF Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare PDF Context": {
+      "main": [
+        [
+          {
+            "node": "Filter Already Ingested",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Already Ingested": {
+      "main": [
+        [
+          {
+            "node": "Download PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download PDF": {
+      "main": [
+        [
+          {
+            "node": "Extract PDF Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract PDF Text": {
+      "main": [
+        [
+          {
+            "node": "Restore Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Context": {
+      "main": [
+        [
+          {
+            "node": "Skip Empty PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Empty PDFs": {
+      "main": [
+        [
+          {
+            "node": "Insert to Pinecone",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Insert to Pinecone",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Insert to Pinecone",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recursive Chunker": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Text Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert to Pinecone": {
+      "main": [
+        [
+          {
+            "node": "Mark as Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Notify Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "rag-v2-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "ragMoodleUtnV2",
+  "tags": []
+}

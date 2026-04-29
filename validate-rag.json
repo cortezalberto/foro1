@@ -1,0 +1,245 @@
+{
+  "name": "Validate RAG Metadata",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger-manual-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "q-1",
+              "name": "query",
+              "value": "¿Qué es la herencia en programación orientada a objetos?",
+              "type": "string"
+            },
+            {
+              "id": "q-2",
+              "name": "topK",
+              "value": 8,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-query-001",
+      "name": "Set Query",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.query }}",
+        "options": {
+          "systemPromptTemplate": "Sos un asistente que responde de forma breve usando solo el contexto. Si el contexto no alcanza, indicalo.\n\nContexto:\n{context}",
+          "returnSourceDocuments": true
+        }
+      },
+      "id": "rag-chain-001",
+      "name": "RAG Chain (with sources)",
+      "type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+      "typeVersion": 1.7,
+      "position": [
+        560,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite-preview",
+        "options": {}
+      },
+      "id": "gemini-flash-001",
+      "name": "Gemini Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        540,
+        620
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "topK": "={{ $('Set Query').first().json.topK }}"
+      },
+      "id": "retriever-vector-001",
+      "name": "Vector Retriever",
+      "type": "@n8n/n8n-nodes-langchain.retrieverVectorStore",
+      "typeVersion": 1,
+      "position": [
+        660,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "load",
+        "pineconeIndex": {
+          "__rl": true,
+          "mode": "list",
+          "value": "moodle-utn",
+          "cachedResultName": "moodle-utn"
+        },
+        "options": {}
+      },
+      "id": "pinecone-load-001",
+      "name": "Pinecone Retrieve",
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePinecone",
+      "typeVersion": 1.3,
+      "position": [
+        780,
+        780
+      ],
+      "credentials": {
+        "pineconeApi": {
+          "id": "g8osAXtGEuLBJENX",
+          "name": "Pinecone account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-embedding-001"
+      },
+      "id": "gemini-embeddings-001",
+      "name": "Gemini Embeddings",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        900,
+        940
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Toma el output del chain (que incluye response + sourceDocuments)\n// y arma un reporte legible para inspeccion humana.\n// Verifica que la metadata enriquecida esta presente en cada chunk.\n\nconst REQUIRED_METADATA = ['unidad', 'unidadNombre', 'fileId', 'fileName', 'fileUrl', 'modifiedTime', 'ingestedAt'];\n\nconst payload = $input.first().json;\nconst response = payload.response ?? payload.text ?? '(sin respuesta)';\nconst sources = payload.sourceDocuments ?? [];\n\nconst report = [];\nreport.push('═══ VALIDACIÓN RAG ═══');\nreport.push('');\nreport.push('Query: ' + ($('Set Query').first().json.query));\nreport.push('Top K solicitado: ' + ($('Set Query').first().json.topK));\nreport.push('Sources devueltos: ' + sources.length);\nreport.push('');\nreport.push('━━━ Respuesta del LLM ━━━');\nreport.push(response);\nreport.push('');\nreport.push('━━━ Chunks recuperados ━━━');\nreport.push('');\n\nlet healthIssues = 0;\n\nsources.forEach((doc, idx) => {\n  const meta = doc.metadata || {};\n  const text = (doc.pageContent || '').replace(/\\s+/g, ' ').trim();\n\n  report.push('▸ Match ' + (idx + 1));\n  report.push('  Unidad:        ' + (meta.unidad ?? '⚠️ FALTA'));\n  report.push('  UnidadNombre:  ' + (meta.unidadNombre ?? '⚠️ FALTA'));\n  report.push('  Archivo:       ' + (meta.fileName ?? '⚠️ FALTA'));\n  report.push('  FileId:        ' + (meta.fileId ?? '⚠️ FALTA'));\n  report.push('  URL:           ' + (meta.fileUrl ?? '⚠️ FALTA'));\n  report.push('  Modificado:    ' + (meta.modifiedTime ?? '⚠️ FALTA'));\n  report.push('  Ingestado:     ' + (meta.ingestedAt ?? '⚠️ FALTA'));\n  report.push('  Texto:         ' + text.slice(0, 180) + (text.length > 180 ? '…' : ''));\n  report.push('');\n\n  for (const key of REQUIRED_METADATA) {\n    if (meta[key] === undefined || meta[key] === null || meta[key] === '') {\n      healthIssues++;\n    }\n  }\n});\n\nreport.push('━━━ Diagnóstico ━━━');\nif (sources.length === 0) {\n  report.push('🔴 CRÍTICO: Pinecone no devolvió chunks. Posibles causas:');\n  report.push('   - El index moodle-utn está vacío (la ingesta no corrió o falló).');\n  report.push('   - El embedding de la query falló silenciosamente.');\n  report.push('   - Mismatch de dimensiones (índice esperaba 3072, llegó otra cosa).');\n} else if (healthIssues > 0) {\n  report.push('🟡 ATENCIÓN: ' + healthIssues + ' campo(s) de metadata faltantes en total.');\n  report.push('   Esto sugiere chunks ingestados con el workflow viejo, sin metadata enriquecida.');\n  report.push('   Si recién migraste a rag.json, considerá borrar el namespace y re-ingestar.');\n} else {\n  report.push('🟢 OK: todos los chunks tienen la metadata completa esperada.');\n  report.push('   La ingesta v2 está funcionando correctamente.');\n}\n\nreport.push('');\nreport.push('═══ FIN VALIDACIÓN ═══');\n\nconst fullReport = report.join('\\n');\nreturn [{ json: { report: fullReport, sourceCount: sources.length, healthIssues, response, sources } }];"
+      },
+      "id": "code-format-001",
+      "name": "Format Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        400
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Query": {
+      "main": [
+        [
+          {
+            "node": "RAG Chain (with sources)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RAG Chain (with sources)": {
+      "main": [
+        [
+          {
+            "node": "Format Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Flash": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "RAG Chain (with sources)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Retriever": {
+      "ai_retriever": [
+        [
+          {
+            "node": "RAG Chain (with sources)",
+            "type": "ai_retriever",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pinecone Retrieve": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Vector Retriever",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Pinecone Retrieve",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "validate-rag-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "validateRagMoodleUtn",
+  "tags": []
+}

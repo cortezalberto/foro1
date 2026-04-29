@@ -1,0 +1,511 @@
+{
+  "name": "Monitor Foros Moodle UTN v3",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule-001",
+      "name": "Cada 30 Minutos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        500
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "moodleHost",
+              "value": "https://tup.sied.utn.edu.ar",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "courseId",
+              "value": "38",
+              "type": "string"
+            },
+            {
+              "id": "cfg-3",
+              "name": "chatId",
+              "value": "1415649706",
+              "type": "string"
+            },
+            {
+              "id": "cfg-4",
+              "name": "errorChatId",
+              "value": "1415649706",
+              "type": "string"
+            },
+            {
+              "id": "cfg-5",
+              "name": "targetCmids",
+              "value": "=[11156, 11201, 11226, 11181, 11248]",
+              "type": "array"
+            },
+            {
+              "id": "cfg-6",
+              "name": "perPage",
+              "value": "100",
+              "type": "string"
+            },
+            {
+              "id": "cfg-7",
+              "name": "dedupeLimit",
+              "value": 1000,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-001",
+      "name": "Set Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.moodleHost + '/login/token.php' }}",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username"
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "service",
+              "value": "moodle_mobile_app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-token-001",
+      "name": "Get Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        540,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Set Config').first().json.moodleHost + '/webservice/rest/server.php' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_get_forums_by_courses"
+            },
+            {
+              "name": "courseids[0]",
+              "value": "={{ $('Set Config').first().json.courseId }}"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-forums-001",
+      "name": "Get Forums",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        760,
+        600
+      ],
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filtra los foros del curso a los cmids configurados.\n// Defensivo: maneja tanto \"single item con array\" como \"array de items\"\n// porque el comportamiento del HTTP node depende de version y config.\nconst cfg = $('Set Config').first().json;\nconst raw = $input.all();\n\nconst allForums = [];\nfor (const item of raw) {\n  if (Array.isArray(item.json)) {\n    allForums.push(...item.json);\n  } else if (item.json && typeof item.json === 'object') {\n    // Single forum item\n    allForums.push(item.json);\n  }\n}\n\nconst targetCmids = Array.isArray(cfg.targetCmids) ? cfg.targetCmids : [];\nconst targetSet = new Set(targetCmids.map(Number));\n\nconst forums = targetCmids.length === 0\n  ? allForums\n  : allForums.filter(f => targetSet.has(Number(f.cmid)));\n\nreturn forums.map((f, i) => ({\n  json: {\n    forumId: f.id,\n    forumName: f.name,\n    cmid: f.cmid,\n  },\n  pairedItem: { item: i },\n}));"
+      },
+      "id": "code-filter-forums-001",
+      "name": "Filter Target Forums",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Set Config').first().json.moodleHost + '/webservice/rest/server.php' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $('Get Token').first().json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_get_forum_discussions"
+            },
+            {
+              "name": "forumid",
+              "value": "={{ $json.forumId }}"
+            },
+            {
+              "name": "perpage",
+              "value": "={{ $('Set Config').first().json.perPage }}"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-discussions-001",
+      "name": "Get Discussions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1200,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Encuentra discusiones sin respuesta en cada foro.\n// FIX clave vs v2: asocia foros y discusiones por pairedItem (no por\n// indice posicional, que era frágil cuando los HTTP responden en orden\n// distinto). Ademas precomputa cbGenerate para que el callback_data\n// del Telegram sea una expresion simple, evitando el gotcha de n8n.\n\nfunction stripHtml(html) {\n  return (html || '')\n    .replace(/<[^>]*>/g, '')\n    .replace(/&nbsp;/g, ' ')\n    .replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nconst items = $input.all();\nconst unanswered = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const data = items[i].json || {};\n\n  // Resolvemos el foro padre via pairedItem -> Filter Target Forums\n  const forumCtx = $('Filter Target Forums').itemMatching(i);\n  const forumId = forumCtx?.json?.forumId;\n  const forumName = forumCtx?.json?.forumName || 'Foro desconocido';\n\n  // El response de mod_forum_get_forum_discussions tiene shape\n  // { discussions: [...], warnings: [...] }\n  const discussions = Array.isArray(data.discussions) ? data.discussions\n                    : Array.isArray(data) ? data\n                    : [];\n\n  for (const d of discussions) {\n    if (d.numreplies === 0) {\n      let body = stripHtml(d.message || '');\n      if (body.length > 300) body = body.substring(0, 300) + '...';\n      unanswered.push({\n        json: {\n          discussionId: d.discussion,\n          forumId,\n          forumName,\n          title: d.subject || d.name,\n          author: d.userfullname || 'Desconocido',\n          body,\n          createdAt: d.created,\n          url: 'https://tup.sied.utn.edu.ar/mod/forum/discuss.php?d=' + d.discussion,\n          cbGenerate: 'generate:' + d.discussion,\n        },\n        pairedItem: { item: i },\n      });\n    }\n  }\n}\nreturn unanswered;"
+      },
+      "id": "code-find-unanswered-001",
+      "name": "Find Unanswered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Dedupe + Cold Start protection.\n//\n// COLD START: la primera vez que corre, marca todas las discusiones\n// actuales como ya vistas SIN notificarlas. Esto evita el spam-bomb\n// de N mensajes en la primera activacion del workflow.\n//\n// CORRIDAS NORMALES: filtra discusiones ya notificadas y deja pasar\n// solo las nuevas. NO marca como notificadas aca — el marking se hace\n// post-Telegram en \"Mark as Notified\" para no perder notificaciones\n// si Telegram falla.\n\nconst staticData = $getWorkflowStaticData('global');\nconst FIRST_RUN_KEY = 'monitorInitialized';\nconst isFirstRun = !staticData[FIRST_RUN_KEY];\n\nconst notifiedIds = new Set(staticData.notifiedDiscussionIds || []);\nconst items = $input.all();\n\nif (isFirstRun) {\n  for (const item of items) {\n    notifiedIds.add(item.json.discussionId);\n  }\n  staticData.notifiedDiscussionIds = Array.from(notifiedIds);\n  staticData[FIRST_RUN_KEY] = true;\n  staticData.coldStartAt = new Date().toISOString();\n  staticData.coldStartCount = items.length;\n  return [];\n}\n\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  if (!notifiedIds.has(item.json.discussionId)) {\n    out.push({\n      json: item.json,\n      pairedItem: item.pairedItem ?? { item: i },\n    });\n  }\n}\nreturn out;"
+      },
+      "id": "code-filter-notified-001",
+      "name": "Filter Already Notified",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Set Config').first().json.chatId }}",
+        "text": "={{ '📚 <b>' + $json.forumName + '</b>\\n👤 <i>' + $json.author + '</i>\\n❓ <b>' + $json.title + '</b>\\n\\n' + $json.body + '\\n\\n<a href=\"' + $json.url + '\">Ver en Moodle</a>' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🤖 Generar respuesta IA",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.cbGenerate }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-notify-001",
+      "name": "Notify via Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1860,
+        600
+      ],
+      "webhookId": "monitor-notify-v3-001",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Marca como notificadas SOLO las discusiones cuyo Telegram fue\n// exitoso. Recupera el discussionId via pairedItem.\n// Limita el array a las ultimas N entradas (FIFO) para evitar\n// crecimiento infinito a lo largo de cuatrimestres.\n\nconst staticData = $getWorkflowStaticData('global');\nconst cfg = $('Set Config').first().json;\nconst limit = Number(cfg.dedupeLimit) || 1000;\n\nconst existing = new Set(staticData.notifiedDiscussionIds || []);\nconst items = $input.all();\nconst marked = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const ctx = $('Filter Already Notified').itemMatching(i)\n           ?? $('Find Unanswered').itemMatching(i);\n  const id = ctx?.json?.discussionId;\n  if (id !== undefined) {\n    existing.add(id);\n    marked.push(id);\n  }\n}\n\nlet arr = Array.from(existing);\nif (arr.length > limit) arr = arr.slice(-limit);\nstaticData.notifiedDiscussionIds = arr;\nstaticData.lastSuccessfulRun = new Date().toISOString();\nstaticData.lastNotifiedCount = marked.length;\n\nreturn marked.map(id => ({ json: { discussionId: id, status: 'notified' } }));"
+      },
+      "id": "code-mark-notified-001",
+      "name": "Mark as Notified",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Construye el payload de notificacion de error consolidado.\n// Recibe items del branch de error de cualquier paso (token, forums,\n// discussions, telegram). Toma el primer error y arma un Telegram al\n// errorChatId con detalles minimos pero accionables.\n\nconst items = $input.all();\nconst cfg = $('Set Config').first().json;\nconst now = new Date().toISOString().slice(0, 16).replace('T', ' ');\n\nlet errorMsg = 'Error desconocido';\nlet stepHint = '';\n\nfor (const item of items) {\n  const candidate = item?.json?.error?.message\n               || item?.error?.message\n               || (typeof item?.json?.error === 'string' ? item.json.error : null)\n               || item?.json?.message;\n  if (candidate) { errorMsg = String(candidate); break; }\n}\n\n// Si la discusion tenia contexto, lo agregamos\nlet ctxLine = '';\nif (items[0]?.json?.discussionId !== undefined) {\n  ctxLine = '\\n📌 Discusion: ' + items[0].json.discussionId;\n}\n\nconst text = '❌ <b>Monitor Foros — Falla</b>\\n'\n           + '🕐 ' + now\n           + ctxLine + '\\n\\n'\n           + '<code>' + errorMsg.slice(0, 300) + '</code>';\n\nreturn [{ json: { chatId: cfg.errorChatId, text } }];"
+      },
+      "id": "code-error-payload-001",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-error-001",
+      "name": "Notify Error",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2080,
+        300
+      ],
+      "webhookId": "monitor-error-v3-001",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Cada 30 Minutos": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Config": {
+      "main": [
+        [
+          {
+            "node": "Get Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Token": {
+      "main": [
+        [
+          {
+            "node": "Get Forums",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Forums": {
+      "main": [
+        [
+          {
+            "node": "Filter Target Forums",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Target Forums": {
+      "main": [
+        [
+          {
+            "node": "Get Discussions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Discussions": {
+      "main": [
+        [
+          {
+            "node": "Find Unanswered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Unanswered": {
+      "main": [
+        [
+          {
+            "node": "Filter Already Notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Already Notified": {
+      "main": [
+        [
+          {
+            "node": "Notify via Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify via Telegram": {
+      "main": [
+        [
+          {
+            "node": "Mark as Notified",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Notify Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "monitor-v3-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "monitorForosMoodleUtnV3",
+  "tags": []
+}

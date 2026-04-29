@@ -1,0 +1,1139 @@
+{
+  "name": "Responder Foros Moodle UTN v2",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "callback_query",
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "225ad960-a84c-452a-a68a-72b89f7a40a6",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        608
+      ],
+      "webhookId": "bf6621bb-f421-4969-afef-8d65240a65f8",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Event v2:\n// - Agrega TTL al pendingEdit (30 min) para evitar que un Edit olvidado\n//   convierta cualquier mensaje futuro al bot en una publicacion en Moodle.\n// - Pre-computa textHtml con escape HTML para que Post to Moodle Reply\n//   no concatene texto del usuario directo en HTML (XSS de bajo nivel).\n\nconst PENDING_EDIT_TTL_MS = 30 * 60 * 1000;\n\nfunction escapeHtml(s) {\n  return String(s)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nconst item = $input.first().json;\nconst staticData = $getWorkflowStaticData('global');\n\nif (item.callback_query) {\n  const [action, discussionId] = (item.callback_query.data || '').split(':');\n  return [{ json: {\n    action,\n    discussionId: parseInt(discussionId),\n    callbackQueryId: item.callback_query.id,\n    chatId: String(item.callback_query.message?.chat?.id || '1415649706')\n  }}];\n}\n\nif (item.message?.text) {\n  const pending = staticData.pendingEdit;\n  if (pending) {\n    const age = pending.createdAt ? (Date.now() - pending.createdAt) : Infinity;\n    if (age < PENDING_EDIT_TTL_MS) {\n      const text = item.message.text;\n      return [{ json: {\n        action: 'text_reply',\n        discussionId: pending.discussionId,\n        postId: pending.postId,\n        text,\n        textHtml: '<p>' + escapeHtml(text) + '</p>',\n        chatId: String(item.message.chat?.id || '1415649706')\n      }}];\n    }\n    // pendingEdit vencido: limpiar y caer en ignore\n    delete staticData.pendingEdit;\n  }\n}\n\nreturn [{ json: { action: 'ignore' } }];"
+      },
+      "id": "9b6aa58a-f1eb-474f-ad52-f4bf31863ae5",
+      "name": "Parse Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "generate",
+                    "id": "3c147efd-743b-47f3-af17-e202eed61135"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "publish",
+                    "id": "1ae642b4-6ebd-42f3-8427-713c004df543"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "edit",
+                    "id": "ea29fd0c-21db-4b22-b018-9eb577cede8c"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "discard",
+                    "id": "d51690a9-6dee-4462-9398-4e2dce74f740"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "text_reply",
+                    "id": "efeaf94c-1f92-4c77-95e6-f3e3a76393c2"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "58475ab7-ce32-4696-9da2-5de8ee2047d4",
+      "name": "Route Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        640,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackQueryId }}",
+        "additionalFields": {
+          "text": "⏳ Generando respuesta..."
+        }
+      },
+      "id": "fdec20e6-c0b2-4faa-b420-e328fb9a495b",
+      "name": "Ack Generate",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        208
+      ],
+      "webhookId": "afaa594e-15a8-4585-9eeb-c78091dbdf4a",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tup.sied.utn.edu.ar/login/token.php",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username"
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "service",
+              "value": "moodle_mobile_app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7d393cee-5088-4dcf-a3ab-fa65f9dc0510",
+      "name": "Get Token Generate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1072,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://tup.sied.utn.edu.ar/webservice/rest/server.php",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_get_discussion_posts"
+            },
+            {
+              "name": "discussionid",
+              "value": "={{ $(\"Parse Event\").first().json.discussionId }}"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "89775829-5f46-4b6c-8fc4-5b3cf520d29e",
+      "name": "Fetch Discussion Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1264,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const posts = $json.posts || [];\nconst firstPost = posts[0] || {};\n\nfunction stripHtml(html) {\n  return (html || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"').replace(/\\s+/g, ' ').trim();\n}\n\nconst question = stripHtml(firstPost.message || '');\nconst postId = firstPost.id;\nconst discussionId = $('Parse Event').first().json.discussionId;\nconst chatId = $('Parse Event').first().json.chatId;\nconst subject = firstPost.subject || 'Re:';\n\nreturn [{ json: { question, postId, discussionId, chatId, subject } }];"
+      },
+      "id": "947d7d95-0807-410a-a536-58a9d9cdf04c",
+      "name": "Prepare Question",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.question }}",
+        "options": {
+          "systemPromptTemplate": "Sos un asistente académico de la UTN. Respondé la consulta del estudiante usando el contexto del material de estudio.\nSé claro, didáctico y conciso. Si el contexto no es suficiente para responder con certeza, indicalo explícitamente en vez de inventar.\n\nContexto:\n{context}"
+        }
+      },
+      "id": "14324153-2466-44fd-9287-770cf5353f83",
+      "name": "RAG Chain",
+      "type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+      "typeVersion": 1.7,
+      "position": [
+        1664,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite-preview",
+        "options": {}
+      },
+      "id": "1e542c87-137e-43ec-8175-1298e65613a0",
+      "name": "Gemini Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1664,
+        400
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "topK": 5
+      },
+      "id": "2ff07396-dcc6-4789-8d64-5faef84da3bc",
+      "name": "Vector Retriever",
+      "type": "@n8n/n8n-nodes-langchain.retrieverVectorStore",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "pineconeIndex": {
+          "__rl": true,
+          "mode": "list",
+          "value": "moodle-utn",
+          "cachedResultName": "moodle-utn"
+        },
+        "options": {}
+      },
+      "id": "a81952c3-f3ce-47d1-bfb7-3d1fd5162c8b",
+      "name": "Pinecone Retrieve",
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePinecone",
+      "typeVersion": 1.3,
+      "position": [
+        1872,
+        512
+      ],
+      "credentials": {
+        "pineconeApi": {
+          "id": "g8osAXtGEuLBJENX",
+          "name": "Pinecone account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-embedding-001"
+      },
+      "id": "dca797da-79f2-45e1-8f8f-60a935d73f68",
+      "name": "Gemini Embeddings Retriever",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        2032,
+        752
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store Response v2:\n// - escapeHtml() aplicado dentro de formatInline ANTES de los reemplazos\n//   de markdown. Esto evita que caracteres < > & literales del LLM\n//   (operadores, snippets de codigo, simbolos matematicos) rompan el HTML\n//   resultante para Telegram preview o Moodle.\n// - El flujo y la estructura del output quedan identicos al v1.\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.pendingResponses) staticData.pendingResponses = {};\n\nconst response = $json.response || '';\nconst discussionId = $('Prepare Question').first().json.discussionId;\nconst postId = $('Prepare Question').first().json.postId;\nconst subject = $('Prepare Question').first().json.subject;\nconst chatId = $('Prepare Question').first().json.chatId;\n\nfunction escapeHtml(s) {\n  return String(s)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nfunction formatInline(text) {\n  text = escapeHtml(text);\n  return text\n    .replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>')\n    .replace(/__(.+?)__/g, '<b>$1</b>')\n    .replace(/`([^`]+)`/g, '<code>$1</code>');\n}\n\nfunction markdownToHtml(text) {\n  const lines = text.split('\\n');\n  const result = [];\n  let inOl = false;\n  let inUl = false;\n\n  for (const line of lines) {\n    const olMatch = line.match(/^\\d+\\.\\s+(.*)/);\n    const ulMatch = line.match(/^[-*]\\s+(.*)/);\n\n    if (olMatch) {\n      if (inUl) { result.push('</ul>'); inUl = false; }\n      if (!inOl) { result.push('<ol>'); inOl = true; }\n      result.push('<li>' + formatInline(olMatch[1]) + '</li>');\n    } else if (ulMatch) {\n      if (inOl) { result.push('</ol>'); inOl = false; }\n      if (!inUl) { result.push('<ul>'); inUl = true; }\n      result.push('<li>' + formatInline(ulMatch[1]) + '</li>');\n    } else {\n      if (inOl) { result.push('</ol>'); inOl = false; }\n      if (inUl) { result.push('</ul>'); inUl = false; }\n      if (line.trim() === '') {\n        result.push('<br>');\n      } else {\n        result.push('<p>' + formatInline(line) + '</p>');\n      }\n    }\n  }\n\n  if (inOl) result.push('</ol>');\n  if (inUl) result.push('</ul>');\n\n  return result.join('\\n');\n}\n\nconst htmlResponse = markdownToHtml(response);\nstaticData.pendingResponses[String(discussionId)] = { text: htmlResponse, postId, subject };\n\nconst telegramPreview = formatInline(response);\nconst preview = '\\u{1F4DD} <b>Respuesta generada por IA:</b>\\n\\n' + telegramPreview + '\\n\\n<i>\\u00BFQu\\u00E9 hacemos con esta respuesta?</i>';\n\nreturn [{ json: {\n  preview,\n  discussionId,\n  chatId,\n  cbPublish: 'publish:' + discussionId,\n  cbEdit: 'edit:' + discussionId,\n  cbDiscard: 'discard:' + discussionId\n} }];"
+      },
+      "id": "101f54a2-cc84-4e83-9781-7dcc69973d85",
+      "name": "Store Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1872,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.preview }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ Publicar",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.cbPublish }}"
+                    }
+                  },
+                  {
+                    "text": "✏️ Editar",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.cbEdit }}"
+                    }
+                  },
+                  {
+                    "text": "❌ Descartar",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.cbDiscard }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "e8c2d7a9-f3ce-4de7-820a-c3d3b143f4ff",
+      "name": "Send Preview",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2064,
+        208
+      ],
+      "webhookId": "09f38c1d-ea67-48d6-825a-0c62d9d53266",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nconst discussionId = String($json.discussionId);\nconst stored = (staticData.pendingResponses || {})[discussionId];\nconst callbackQueryId = $json.callbackQueryId;\nconst chatId = $json.chatId;\n\nif (!stored) {\n  return [{ json: { error: true, callbackQueryId, chatId } }];\n}\n\nreturn [{ json: { text: stored.text, postId: stored.postId, subject: stored.subject || 'Re:', discussionId, callbackQueryId, chatId } }];"
+      },
+      "id": "ce982155-705c-4c2f-b6eb-4b5972015ea0",
+      "name": "Get Stored Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackQueryId }}",
+        "additionalFields": {
+          "text": "⏳ Publicando en Moodle..."
+        }
+      },
+      "id": "1d24860f-be44-48e5-9434-e1d2ece8b727",
+      "name": "Ack Publish",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1072,
+        608
+      ],
+      "webhookId": "78a11067-83e1-4d0c-8062-34683230ed4f",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tup.sied.utn.edu.ar/login/token.php",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username"
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "service",
+              "value": "moodle_mobile_app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ec6ee7c2-3747-48a4-b6d4-3e8b1ea59cb6",
+      "name": "Get Token Publish",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1264,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tup.sied.utn.edu.ar/webservice/rest/server.php",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_add_discussion_post"
+            },
+            {
+              "name": "postid",
+              "value": "={{ $(\"Get Stored Response\").first().json.postId }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $(\"Get Stored Response\").first().json.subject }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $(\"Get Stored Response\").first().json.text }}"
+            },
+            {
+              "name": "messageformat",
+              "value": "1"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d9df7434-0a16-4cc6-8b34-c19c5868936e",
+      "name": "Post to Moodle",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1472,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Cleanup post-publicacion exitosa: borra la respuesta pendiente del\n// staticData para que pendingResponses no crezca sin tope a lo largo\n// de cuatrimestres.\nconst staticData = $getWorkflowStaticData('global');\nconst discussionId = String($('Get Stored Response').first().json.discussionId);\nif (staticData.pendingResponses) {\n  delete staticData.pendingResponses[discussionId];\n}\nreturn $input.all();"
+      },
+      "id": "code-clean-publish-001",
+      "name": "Clean After Publish",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Get Stored Response\").first().json.chatId }}",
+        "text": "✅ Respuesta publicada en Moodle.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "117a406f-5b1b-419b-80e0-e3325492d80f",
+      "name": "Confirm Published",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        608
+      ],
+      "webhookId": "99a248d3-4a2f-4fbb-93ae-7e2907939342",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store Pending Edit v2:\n// Agrega createdAt al pendingEdit para que Parse Event pueda invalidarlo\n// despues de PENDING_EDIT_TTL_MS (30 min). Sin esto, un Edit olvidado\n// quedaba activo indefinidamente y cualquier mensaje futuro al bot se\n// publicaba en Moodle.\nconst staticData = $getWorkflowStaticData('global');\nconst discussionId = String($json.discussionId);\nconst stored = (staticData.pendingResponses || {})[discussionId];\n\nstaticData.pendingEdit = {\n  discussionId,\n  postId: stored?.postId,\n  chatId: $json.chatId,\n  createdAt: Date.now()\n};\n\nreturn [{ json: { callbackQueryId: $json.callbackQueryId, chatId: $json.chatId } }];"
+      },
+      "id": "b2530e76-0fed-42a5-b60b-d83bbb0caf1a",
+      "name": "Store Pending Edit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackQueryId }}",
+        "additionalFields": {}
+      },
+      "id": "e94e7aab-06a7-41fe-840f-9a65f96167e6",
+      "name": "Ack Edit",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1072,
+        912
+      ],
+      "webhookId": "19b0355a-5829-402f-b2b1-0322f216a195",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Store Pending Edit\").first().json.chatId }}",
+        "text": "✏️ Escribí la respuesta corregida. El próximo mensaje que mandes se publicará directamente en Moodle. (Tenés 30 minutos antes de que la edición expire.)",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3654bde3-1433-4e3b-a8da-31b73be7ea76",
+      "name": "Ask for Text",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1264,
+        912
+      ],
+      "webhookId": "33a356b2-8894-45c0-a2b9-84c9f5466d45",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackQueryId }}",
+        "additionalFields": {}
+      },
+      "id": "cf504521-0178-428a-bee3-58f7bf9de8a6",
+      "name": "Ack Discard",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        1104
+      ],
+      "webhookId": "cd798940-28c4-454a-bfdd-cedac29118f3",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Cleanup post-discard: borra la respuesta pendiente del staticData.\nconst staticData = $getWorkflowStaticData('global');\nconst discussionId = String($('Parse Event').first().json.discussionId);\nif (staticData.pendingResponses) {\n  delete staticData.pendingResponses[discussionId];\n}\nreturn $input.all();"
+      },
+      "id": "code-clean-discard-001",
+      "name": "Clean After Discard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        968,
+        1104
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Parse Event\").first().json.chatId }}",
+        "text": "❌ Respuesta descartada.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "5f4a5885-7d7c-431b-b768-3cc40dacc5c5",
+      "name": "Confirm Discard",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1072,
+        1104
+      ],
+      "webhookId": "0b69d981-74b2-49f1-86c7-fe6670322fb2",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tup.sied.utn.edu.ar/login/token.php",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username"
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "service",
+              "value": "moodle_mobile_app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "61aa7880-d6da-46a0-a60b-b56a9494d956",
+      "name": "Get Token Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        864,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tup.sied.utn.edu.ar/webservice/rest/server.php",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_add_discussion_post"
+            },
+            {
+              "name": "postid",
+              "value": "={{ $(\"Parse Event\").first().json.postId }}"
+            },
+            {
+              "name": "subject",
+              "value": "Re:"
+            },
+            {
+              "name": "message",
+              "value": "={{ $(\"Parse Event\").first().json.textHtml }}"
+            },
+            {
+              "name": "messageformat",
+              "value": "1"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "88a80331-bb4f-434c-859f-524641a28f29",
+      "name": "Post to Moodle Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1072,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clear Pending v2:\n// Limpia tanto pendingEdit (siempre) como pendingResponses[discussionId]\n// (si habia una respuesta IA originalmente generada para esa discusion).\n// Esto evita la fuga de pendingResponses para el camino edit -> text_reply.\nconst staticData = $getWorkflowStaticData('global');\nconst chatId = staticData.pendingEdit?.chatId || '1415649706';\nconst discussionId = staticData.pendingEdit?.discussionId;\n\ndelete staticData.pendingEdit;\nif (discussionId && staticData.pendingResponses) {\n  delete staticData.pendingResponses[String(discussionId)];\n}\n\nreturn [{ json: { chatId } }];"
+      },
+      "id": "15ad8d8b-de64-48ba-b1d3-5d1976cd9311",
+      "name": "Clear Pending",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "✅ Respuesta publicada en Moodle.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "f2bf1a1d-ee47-4a61-be8e-0f5dd2c0d4c5",
+      "name": "Confirm Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1472,
+        1312
+      ],
+      "webhookId": "0c713de1-b520-450a-b966-b47341f9e944",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Event": {
+      "main": [
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Action": {
+      "main": [
+        [
+          {
+            "node": "Ack Generate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Stored Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Pending Edit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ack Discard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Token Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Generate": {
+      "main": [
+        [
+          {
+            "node": "Get Token Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Token Generate": {
+      "main": [
+        [
+          {
+            "node": "Fetch Discussion Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Discussion Posts": {
+      "main": [
+        [
+          {
+            "node": "Prepare Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Question": {
+      "main": [
+        [
+          {
+            "node": "RAG Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RAG Chain": {
+      "main": [
+        [
+          {
+            "node": "Store Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Flash": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "RAG Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Retriever": {
+      "ai_retriever": [
+        [
+          {
+            "node": "RAG Chain",
+            "type": "ai_retriever",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pinecone Retrieve": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Vector Retriever",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Embeddings Retriever": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Pinecone Retrieve",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Response": {
+      "main": [
+        [
+          {
+            "node": "Send Preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Stored Response": {
+      "main": [
+        [
+          {
+            "node": "Ack Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Publish": {
+      "main": [
+        [
+          {
+            "node": "Get Token Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Token Publish": {
+      "main": [
+        [
+          {
+            "node": "Post to Moodle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Moodle": {
+      "main": [
+        [
+          {
+            "node": "Clean After Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean After Publish": {
+      "main": [
+        [
+          {
+            "node": "Confirm Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Pending Edit": {
+      "main": [
+        [
+          {
+            "node": "Ack Edit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Edit": {
+      "main": [
+        [
+          {
+            "node": "Ask for Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Discard": {
+      "main": [
+        [
+          {
+            "node": "Clean After Discard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean After Discard": {
+      "main": [
+        [
+          {
+            "node": "Confirm Discard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Token Reply": {
+      "main": [
+        [
+          {
+            "node": "Post to Moodle Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Moodle Reply": {
+      "main": [
+        [
+          {
+            "node": "Clear Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Pending": {
+      "main": [
+        [
+          {
+            "node": "Confirm Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "responder-v2-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "responderForosMoodleUtnV2",
+  "tags": []
+}

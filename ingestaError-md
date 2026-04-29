@@ -1,0 +1,128 @@
+Veredicto rápido
+El flow funciona, y la idea conceptual está bien. Pero "funciona" y "está bien aplicado" no son lo mismo, hermano. Hay tres problemas técnicos reales y varios puntos donde el workflow es frágil de una manera que no se nota hasta que se rompe. Te lo desgloso ordenado por gravedad.
+
+Lo que está bien (para no ser solo crítico)
+Antes de tirar madera, vale la pena reconocer las decisiones acertadas:
+
+El Configure Root Folder aislado es buena ingeniería: separa configuración de lógica. Si mañana se cambia el curso, se toca un solo nodo.
+El descubrimiento dinámico de subcarpetas ("unidad" en el nombre) es preferible a una lista hardcodeada — el sistema se adapta a lo que hay en Drive.
+Eliminar clearNamespace: true y reemplazarlo con dedupe por ID fue la decisión correcta. El que pensó eso se ahorró plata en embeddings y bajó la fragilidad.
+El guardrail de PDFs vacíos (text.length > 100) es un detalle correcto contra PDFs escaneados sin OCR.
+La metadata por chunk (unidad, unidadNombre, filename) es lo mínimo que sembra un futuro filtro por unidad si se quiere usar — está plantado, aunque hoy no se use.
+Buenísimo. Ahora vamos a lo que duele.
+
+Issues CRÍTICOS (pueden dar bugs reales)
+1. Marking optimista sin rollback — pérdida silenciosa de PDFs
+Mirá Filter Already Ingested:121:
+
+
+const newItems = items.filter(item => !processedIds.has(item.json.id));
+newItems.forEach(item => processedIds.add(item.json.id));  // ← marca ANTES de procesar
+staticData.processedFileIds = Array.from(processedIds);
+return newItems;
+Esto marca el ID como "ya procesado" antes de que se haya descargado, extraído, embebido e insertado en Pinecone. ¿Y si después falla Download PDF por un 429 de Drive? ¿O Insert to Pinecone por un timeout? El ID ya quedó marcado como procesado. Ese PDF nunca más se reintenta hasta que alguien manualmente borre el ID del static data.
+
+Esto no es teórico. Con cuotas de Google Drive y rate limits de Gemini, un fallo parcial es cuestión de tiempo. Y cuando pase, no vas a tener forma de saber qué PDF se perdió porque no hay log ni notificación.
+
+¿Por qué se hizo así? Probablemente para evitar duplicados si el workflow se reinicia a mitad de corrida. Pero la solución correcta es mover el marking al final del pipeline, después del insert exitoso. Algo como un Code node post-Pinecone que marque solo los que llegaron hasta ahí.
+
+2. El queryString: "pdf" no filtra por mime type
+Mirá List PDFs in Unit:79-95:
+
+
+"resource": "fileFolder",
+"queryString": "pdf",
+"filter": { "whatToSearch": "files" }
+El queryString: "pdf" busca archivos cuyo nombre contenga "pdf". No filtra por mimeType: "application/pdf". ¿Qué quiere decir? Que si en una carpeta hay un archivo llamado lectura-pdf-version2.docx, te lo va a traer y vas a tratar de extraerle texto como PDF. Va a fallar en Extract PDF Text o, peor, va a generar texto basura.
+
+Hoy probablemente no rompe porque las carpetas están limpias, pero es una bomba de tiempo. La fix es trivial: agregar un filtro por mime type. En el resource fileFolder de n8n hay opción de filtrar por tipo, o se puede agregar un Filter node después con condición sobre mimeType === "application/pdf".
+
+3. La regex de unidad es frágil
+En Text Loader:257:
+
+
+"value": "={{ $(\"List Unit Folders\").item.json.name.match(/(\\d+)/)?.[1] }}"
+Esto extrae el primer número que aparezca en el nombre de la carpeta. Funciona si la carpeta se llama "Unidad 1" → 1. ¿Pero qué pasa si mañana alguien crea una carpeta llamada "Unidad 2024 - Repaso v3"? La regex devuelve 2024. Y eso queda como metadata unidad: "2024" en cada chunk para siempre.
+
+Es un detalle chiquito pero atenta contra cualquier filtrado por unidad que se quiera hacer en el futuro. Mejor: usar una regex más estricta como /unidad\s*(\d+)/i o simplemente confiar en una convención de naming explícita.
+
+Issues SERIOS (limitan robustez)
+4. No hay detección de actualizaciones
+El filtro por id previene re-indexar el mismo archivo, incluso si su contenido cambió. Si el docente actualiza un PDF en Drive (mismo file ID, contenido distinto), el sistema lo va a saltear y Pinecone va a quedar con el contenido viejo.
+
+La fix correcta es trackear id + modifiedTime en lugar de solo id. Google Drive expone modifiedTime en la API — habría que pedirlo en el fields del List PDFs in Unit:96-102 (que hoy solo trae id, name, mimeType) y compararlo en el filtro.
+
+5. No hay reconciliación de borrados
+Si un PDF se elimina de Drive, los chunks asociados quedan en Pinecone para siempre. El RAG va a seguir respondiendo basado en material que ya no existe. No hay un pase que diga "para cada ID que esté en Pinecone pero no en Drive, borrar".
+
+Para un sistema chico esto puede ser tolerable, pero conviene saberlo. Una fix decente sería: mantener processedFileIds con los IDs actuales de Drive (no acumulativo), comparar contra Pinecone, y borrar la diferencia.
+
+6. Posible problema de pairedItem propagation
+Esto requiere verificación, pero me preocupa. En el Filter Already Ingested:120-130 se devuelve un subset de los items de entrada. En n8n, los Code nodes (typeVersion 2) a veces rompen el pairedItem cuando se filtra.
+
+¿Por qué importa? Porque más adelante el Text Loader hace:
+
+
+"={{ $(\"List Unit Folders\").item.json.name }}"
+Eso .item depende del pairedItem para resolver "cuál carpeta es la padre de este PDF". Si el pairing se rompió en el Code node, todos los PDFs podrían terminar con la metadata de la primera carpeta. Un PDF de "Unidad 3" podría quedar etiquetado como "Unidad 1".
+
+Verificación que falta hacer: correr el workflow con varias unidades y revisar que la metadata unidad y unidadNombre en Pinecone coincida con la carpeta real. Si está mal, la fix es preservar pairedItem explícitamente:
+
+
+const items = $input.all();
+const newItems = items
+  .map((item, idx) => ({ ...item, pairedItem: item.pairedItem ?? { item: idx } }))
+  .filter(item => !processedIds.has(item.json.id));
+Esto lo tenés que verificar empíricamente antes de creer en mí o en n8n. Es el típico bug que solo se detecta queryeando Pinecone con metadata de una unidad y viendo que aparezcan chunks de otra.
+
+7. Cero error handling, cero observabilidad
+El workflow no tiene:
+
+Try/catch en ningún Code node.
+Continue On Fail en los HTTP nodes (Drive, Pinecone).
+Notificaciones cuando algo falla (a Telegram, a email, a donde sea).
+Logging de qué archivos se saltearon por estar vacíos o por ser duplicados.
+Si la próxima ejecución falla a mitad por un timeout de Pinecone, te enterás cuando el RAG empiece a responder mal. Para un workflow que corre manual y bajo supervisión, es tolerable. Pero si en algún momento se schedulea, esto es deuda crítica.
+
+Issues MENORES (mejoras de calidad)
+8. Metadata pobre
+Los chunks llevan unidad, unidadNombre, filename. Falta:
+
+fileId (el ID de Drive) — útil para citar la fuente.
+pageNumber — perdido por joinPages: true en Extract PDF Text:163. Si lo necesitás para citas precisas, hay que sacar joinPages y procesar página por página.
+modifiedTime — para freshness.
+chunkIndex — útil para debugging.
+url (link directo a Drive) — para que el docente pueda ver la fuente original.
+9. Chunk size en el límite bajo
+chunkSize: 800 con chunkOverlap: 150 es razonable pero conservador. Para material académico técnico, 1000-1500 con overlap 200 suele dar mejor recall. Y vale la pena experimentar — no hay forma de saber sin probar contra preguntas reales.
+
+10. embeddingBatchSize: 100 es bajo
+Gemini embeddings soporta batches mucho más grandes. Subiéndolo a 250 o 500 baja la cantidad de llamadas HTTP y acelera la ingesta. No es urgente pero es plata fácil.
+
+11. Sin namespace por unidad en Pinecone
+Hoy todo va al namespace default. Si quisieras hacer "respondé pero solo con material de Unidad 3", tenés que filtrar por metadata, no podés usar namespaces. Esto es una decisión de diseño válida, pero vale la pena saberla.
+
+12. Workflow inactivo — sin schedule de descubrimiento
+active: false significa que es manual. Para que el sistema detecte automáticamente material nuevo subido a Drive, habría que ponerle un schedule (digamos, una vez por día) y dejar que el Filter Already Ingested se encargue de saltear lo ya procesado.
+
+Resumen ejecutivo
+¿Está correctamente aplicado? Funciona, pero no, no está terminado. Tiene tres issues con potencial real de bug:
+
+Severidad	Issue	Riesgo
+🔴 Crítico	Marking optimista sin rollback	PDFs perdidos en silencio si Pinecone falla
+🔴 Crítico	queryString: "pdf" no filtra mime type	Indexar archivos no-PDF
+🔴 Crítico	Regex de unidad muy permisiva	Metadata unidad incorrecta
+🟡 Serio	Sin detección de updates	Pinecone se queda con contenido viejo
+🟡 Serio	Sin reconciliación de borrados	Pinecone acumula basura
+🟡 Serio	pairedItem posiblemente roto	Verificar — metadata de unidad podría estar cruzada
+🟡 Serio	Cero error handling/observabilidad	Fallas silenciosas
+🟢 Menor	Metadata pobre, chunks chicos, batch chico, sin namespace	Calidad de RAG y throughput
+Lo que yo haría primero
+Si tuviera que priorizar mejoras antes de poner esto en un schedule:
+
+Mover el marking de processed a después del Insert exitoso (issue #1).
+Verificar empíricamente que la metadata de unidad sea correcta (issue #6) — query Pinecone con un filtro unidad: "2" y mirá si los chunks vienen efectivamente de PDFs de la unidad 2.
+Agregar filtro por mime type en List PDFs in Unit (issue #2).
+Tightener la regex de unidad a /unidad\s*(\d+)/i (issue #3).
+Agregar un nodo de notificación de error (Telegram al docente si algo explota).
+Las demás mejoras (updates, borrados, namespaces, etc.) son optimizaciones que pueden esperar. Pero los primeros cinco son lo mínimo para llamar al workflow "production-ready", ¿se entiende?

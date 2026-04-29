@@ -1,0 +1,205 @@
+Veredicto rápido
+El WF3 funciona — pero esconde dos bugs que se manifiestan como mala UX, un bug de XSS de bajo nivel, una fuga de estado lenta pero garantizada, y varios diseños frágiles que conviven con un usuario único pero romperían con múltiples usuarios. Además, está completamente desprovisto de error handling, lo que en este workflow específico se traduce en: si algo falla, el docente queda mirando un "⏳ Generando respuesta..." que nunca se actualiza.
+
+Lo que está bien
+Antes de tirar madera, este workflow tiene varias decisiones acertadas:
+
+El Parse Event es una mini máquina de estados elegante: traduce eventos crudos de Telegram (callback_query, message + pendingEdit) a una intención clara (action). Cinco líneas hacen mucho.
+Pre-compute de callbacks en Store Response (cbPublish, cbEdit, cbDiscard) — patrón correcto que sortea el gotcha #1.
+replyMarkup/inlineKeyboard al nivel raíz — respeta el gotcha #2.
+Parámetro discussionid correcto (gotcha #3).
+Mobile Web Services correctamente usado (gotcha #4).
+Dos versiones del texto — HTML para Moodle, inline para Telegram preview. Decisión correcta dada las limitaciones de cada destino.
+System prompt explícito sobre alucinaciones: "Si el contexto no es suficiente para responder con certeza, indicalo explícitamente en vez de inventar". Esa frase es el guardrail más importante del sistema.
+OK. Ahora a lo que duele.
+
+Issues CRÍTICOS
+1. Sin feedback al usuario cuando el generate path falla
+Responder Foros Moodle UTN.json:271-287 muestra que el RAG Chain no tiene onError. Si Pinecone está caído, si Gemini devuelve 429, si el embedding falla:
+
+El workflow muere.
+El docente vio el ⏳ Generando respuesta... y se quedó así para siempre.
+No hay Telegram de error.
+El callback Telegram no se cierra (el "loading wheel" del botón sigue rotando hasta que Telegram timeout-ea).
+UX horrible. Si el sistema falla en el momento clave, el docente no se entera.
+
+Fix: onError: continueErrorOutput en el RAG Chain, branch de error que mande un Telegram tipo "❌ No pude generar la respuesta. Reintentá en unos segundos. Error: ...". Patrón idéntico al que ya hicimos en monitor.json.
+
+2. El Get Stored Response tiene un branch de error muerto
+Get Stored Response:434:
+
+
+if (!stored) {
+  return [{ json: { error: true, callbackQueryId, chatId } }];
+}
+Esto se dispara cuando el docente aprieta "Publicar" pero no hay respuesta guardada (ej: el static data se borró, el workflow se reimportó). El nodo emite error: true pero el siguiente nodo (Ack Publish) lo ignora completamente y sigue como si nada. El flow continúa: Get Token Publish → Post to Moodle con text: undefined → falla en Moodle.
+
+El docente ve el ⏳ Publicando..., después un error críptico de Moodle (o nada), y nunca entiende por qué.
+
+Fix: routear el caso error === true a un nodo Telegram específico que diga "⚠️ La respuesta expiró o se perdió. Volvé a generar."
+
+3. pendingEdit sin timeout — bug de UX latente
+Este es sutil pero serio. Mirá el flow:
+
+Lunes: docente aprieta "✏️ Editar" en discusión A. staticData.pendingEdit = { discussionId: A, ... }.
+Lunes: docente se distrae, nunca tipea el texto. El pendingEdit queda.
+Miércoles: docente le manda al bot un mensaje cualquiera ("che cómo va?").
+Parse Event ve pendingEdit activo, interpreta el mensaje como text_reply, y publica "che cómo va?" en la discusión A de Moodle.
+No es teórico, es así de directo. Tres días después de un Editar olvidado, cualquier mensaje al bot se publica como respuesta académica.
+
+Fix: agregar timestamp al pendingEdit (createdAt: Date.now()) y en Parse Event invalidar si pasó más de N horas (sugerencia: 30 minutos).
+
+4. XSS de bajo nivel en el text_reply path
+Post to Moodle Reply:735:
+
+
+"value": "={{ '<p>' + $(\"Parse Event\").first().json.text + '</p>' }}"
+El texto del docente se concatena raw dentro de un <p>...</p> y se manda con messageformat: 1 (HTML). Si el docente tipea (incluso por accidente) algo con < o caracteres HTML, el resultado en Moodle es impredecible. Si tipea <script>alert(1)</script>, depende de Moodle si lo escapa o no.
+
+Esto NO es solo paranoia: el docente puede pegar texto de otra fuente que tenga HTML. Por ejemplo, un código de ejemplo "Para usar <input type='text'>...". El navegador del alumno va a interpretarlo como HTML.
+
+Fix: escape básico antes del wrap.
+
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+Y usarlo: <p>${escapeHtml(text)}</p>.
+
+Issues SERIOS
+5. pendingResponses crece sin tope — fuga lenta de estado
+Mirando el flow completo, staticData.pendingResponses[discussionId] se escribe en Store Response. Pero no se borra en ninguno de los siguientes paths:
+
+Acción del docente	Limpia pendingResponses[id]?
+Publicar	❌ No
+Editar + text_reply	❌ No (limpia pendingEdit pero no pendingResponses)
+Descartar	❌ No
+Cada vez que el docente toca "Generar respuesta IA", se agrega una entrada. Nunca se quita. Después de un cuatrimestre con 200 consultas, hay 200 entradas con respuestas HTML completas (cada una puede ser varios KB). El static data crece, n8n se pone más lento.
+
+Fix: agregar delete staticData.pendingResponses[discussionId] en cada path terminal — al final de Post to Moodle, en Confirm Discard, en Clear Pending.
+
+6. La markdownToHtml casera no escapa caracteres especiales
+Store Response:367 tiene la función markdownToHtml y formatInline. Ambas hacen reemplazos de markdown, pero ninguna escapa <, >, & literales del texto.
+
+Si el LLM (que es Gemini Flash) genera una respuesta como:
+
+Para definir un tipo en TypeScript usás interface o type. Por ejemplo, type Coords = { x: number; y: number }.
+
+La conversión markdownToHtml deja eso como:
+
+
+<p>Para definir un tipo en TypeScript usás <code>interface</code> o <code>type</code>. Por ejemplo, <code>type Coords = { x: number; y: number }</code>.</p>
+Eso está OK. Pero si el LLM dice:
+
+El operador < compara dos números. Devuelve true si A < B.
+
+Se convierte en algo así:
+
+
+<p>El operador <code><</code> compara... A < B</p>
+El < literal después del </code> rompe el HTML. Telegram puede rechazar el mensaje (parse_mode HTML estricto). Moodle puede mostrar texto raro. Y como el LLM puede hablar de operadores, comparaciones, código matemático, esto es probable que pase con consultas de programación.
+
+Fix: agregar un escape al inicio de formatInline y al final de markdownToHtml. Pero hay que tener cuidado: hay que escapar antes de los reemplazos de markdown, no después (sino se escapan los <b> que el reemplazo generó).
+
+7. Cero error handling en HTTP nodes
+Los tres Get Token (Generate, Publish, Reply), el Fetch Discussion Posts, el Post to Moodle, y el Post to Moodle Reply no tienen onError ni retryOnFail. Cualquier 5xx transitorio de Moodle mata el branch entero, sin feedback al usuario.
+
+Fix: agregar retryOnFail: true, maxTries: 3, waitBetweenTries: 5000 y onError: continueErrorOutput en cada uno, con un branch unificado que avise al docente.
+
+8. Posible race condition con clicks rápidos
+Si el docente apreta "Generar respuesta IA" dos veces seguidas (por nervios o porque pareció no responder), n8n puede ejecutar el workflow dos veces en paralelo. Ambas ejecuciones llegan a Store Response, ambas escriben staticData.pendingResponses[discussionId] — la última gana. Pero entre tanto, ambas mandan preview a Telegram. El docente ve dos previews.
+
+Para un usuario humano único, raro pero posible. Hoy nadie se queja porque solo hay un docente. Para escalar, sería problema.
+
+Fix más simple: agregar al inicio del path de generate un check if (staticData.pendingResponses[discussionId]?.generatingAt > Date.now() - 30000) { ack y abort }. Es decir, si hay una generación en curso de los últimos 30 segundos, no arrancar otra.
+
+Issues ESTRUCTURALES (decisiones de diseño)
+9. Tres Get Token separados
+Cada branch (generate, publish, text_reply) tiene su propio nodo de auth. Tres lugares donde pegar username/password. Si la contraseña Moodle cambia, hay que actualizar tres (más los del monitor: cinco en total).
+
+Propuesta: cachear el token en staticData.moodleToken = { value, expiresAt } y usar un solo nodo de "Get/Refresh Token" al principio del flow común. Pero esto requiere reestructurar el switch y meter la auth antes del Route Action — que sería un cambio grande en un workflow productivo.
+
+Mi recomendación: NO tocar esto ahora. Funciona. La duplicación es una incomodidad pero no un bug.
+
+10. pendingEdit es un singleton, no un diccionario
+Si el docente aprieta "Editar" en la discusión A, después en la discusión B sin completar A, el pendingEdit se sobreescribe. El próximo texto que tipee va a B, y A queda perdida sin que el docente sepa.
+
+Para un único docente humano, raro pero posible. Fix: convertir pendingEdit en pendingEdits: { [chatId]: { discussionId, postId, ... } }. Pero es estructura nueva, requiere migración.
+
+Mi recomendación: agregar al menos un mensaje cuando el segundo "Editar" pisa el primero. Algo como "⚠️ Tenías una edición pendiente en otra discusión. Se descartó."
+
+11. El RAG ignora el contexto de la conversación
+Fetch Discussion Posts trae todos los posts pero Prepare Question solo usa posts[0].message. Si el alumno hace una consulta, después agrega un comentario propio aclarando, el comentario se pierde para el RAG.
+
+Hoy poco probable porque las discusiones target tienen numreplies === 0, pero si alguien implementa el fix del issue #6 del monitor (detectar discusiones con autoreply), aparece este caso.
+
+Fix: en Prepare Question, concatenar el último post del autor original (o todos los posts del autor) en lugar de solo el primero.
+
+12. Sin observabilidad
+¿Cuántas respuestas se generaron este mes? ¿Cuántas se publicaron? ¿Cuántas se descartaron? ¿Cuál es la tasa de aprobación? Información básica para evaluar el sistema, pero no se persiste en ningún lado.
+
+Fix mínimo: agregar contadores en staticData.stats = { generated, published, edited, discarded }, incrementarlos en cada path terminal.
+
+13. Subject hardcoded en text_reply
+El path de publish (respuesta IA aprobada) usa el subject del post original. El path de text_reply (respuesta editada por el docente) usa subject: "Re:" hardcoded. Inconsistencia de UX.
+
+Fix: en Store Pending Edit, guardar también el subject original. En Post to Moodle Reply, usarlo.
+
+14. No hay forma de "cancelar" un pendingEdit
+Si el docente entra en modo edición y se arrepiente, no hay comando "/cancelar" o botón. La única forma de salir es escribir cualquier cosa (que se publica) o esperar al timeout (que no existe — issue #3).
+
+Fix: comando explícito /cancelar o /abort que en Parse Event se traduzca en limpiar pendingEdit. UX simple, alta utilidad.
+
+Anomalías que requieren VERIFICACIÓN empírica
+Anomalía	Cómo verificar
+¿Pinecone retrieval funciona con metadata enriquecida del v1?	Si todavía estás con la ingesta v1, los chunks no tienen unidad/fileId/etc. El RAG sigue trayendo chunks pero la metadata es pobre — issue solo se resuelve migrando a rag.json.
+¿Moodle escapa HTML del <p>...</p> text_reply o lo deja pasar?	Probar publicando una respuesta editada con texto que contenga <b>test</b> y mirar cómo se ve en el foro. Si renderiza bold, no escapa y el bug #4 es real. Si muestra el tag literal, escapa y el bug es teórico.
+¿pendingResponses ya creció?	Mirar el static data del workflow en n8n. Contar las keys. Si hay >50 y solo procesaste ~30 consultas, hay basura.
+¿Funciona con texto que tenga < o & literales?	Pedirle al RAG que responda algo de comparaciones (a < b) y mirar si la preview Telegram llega bien o si el mensaje falla.
+Resumen ejecutivo
+Severidad	Issue	Riesgo
+🔴 Crítico	Sin error feedback en generate path (#1)	Docente queda esperando sin enterarse del fallo
+🔴 Crítico	Get Stored Response ignora su error (#2)	Falla silenciosa en publicación
+🔴 Crítico	pendingEdit sin timeout (#3)	Mensajes accidentales se publican como respuesta
+🔴 Crítico	XSS bajo nivel en text_reply (#4)	HTML inyectable en respuestas editadas
+🟡 Serio	Fuga de pendingResponses (#5)	Static data crece sin tope, eventualmente lentitud
+🟡 Serio	markdownToHtml no escapa especiales (#6)	Mensajes con <, >, & literales se rompen
+🟡 Serio	Cero error handling HTTP (#7)	Cualquier 5xx mata el branch sin feedback
+🟡 Serio	Race condition en clicks rápidos (#8)	Doble preview, doble llamada a Gemini
+🟢 Estructural	Tres Get Token duplicados (#9)	Cinco lugares para cambiar password
+🟢 Estructural	pendingEdit singleton (#10)	Pisado silencioso de ediciones
+🟢 Estructural	RAG ignora replies del autor (#11)	Subóptimo en discusiones con contexto extra
+🟢 Estructural	Sin métricas (#12)	No hay forma de evaluar el sistema
+🟢 Estructural	Subject hardcoded en text_reply (#13)	Inconsistencia menor
+🟢 Estructural	Sin /cancelar (#14)	UX falta de salida
+Mi recomendación profesional
+Este workflow es delicado porque es el único en producción. No tocar lo que funciona es el principio rector.
+
+Mi propuesta es dos rondas:
+
+Ronda 1 — fixes de UX y seguridad (urgentes pero quirúrgicas):
+
+#3 (timeout de pendingEdit) — bug de UX que se manifiesta en el uso real, fix de 5 líneas en Parse Event.
+#4 (escape HTML en text_reply) — fix de seguridad, función chiquita.
+#5 (cleanup de pendingResponses) — delete lines en tres nodos terminales.
+#6 (escape especiales en markdownToHtml) — agregar al inicio de formatInline.
+Estos cuatro son chicos, no cambian la arquitectura, no rompen el flow. Yo armaría un responder.json v2 con esto y sin tocar nada más.
+
+Ronda 2 — error handling e instrumentación (mejoras de calidad):
+
+#1 (onError en RAG Chain con feedback Telegram).
+#2 (routear el error path de Get Stored Response).
+#7 (retryOnFail + onError en HTTP nodes).
+#12 (métricas básicas).
+Esto es más invasivo. Lo haría después de validar que la ronda 1 no rompió nada.
+
+Lo que NO tocaría ahora:
+
+Los tres Get Token separados (incomodidad, no bug).
+pendingEdit singleton (improbable con un solo docente).
+RAG con replies del autor (no se manifiesta hoy).
+Comando /cancelar (nice-to-have).
+¿Querés que arme el responder.json v2 con la ronda 1 nada más, o las dos rondas en una?

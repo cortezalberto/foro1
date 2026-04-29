@@ -1,0 +1,418 @@
+{
+  "name": "Smoke Test Monitor (consultas viejas sin respuesta)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9,18 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule-001",
+      "name": "Twice Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        500
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "moodleHost",
+              "value": "https://tup.sied.utn.edu.ar",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "courseId",
+              "value": "38",
+              "type": "string"
+            },
+            {
+              "id": "cfg-3",
+              "name": "chatId",
+              "value": "1415649706",
+              "type": "string"
+            },
+            {
+              "id": "cfg-4",
+              "name": "targetCmids",
+              "value": "=[11156, 11201, 11226, 11181, 11248]",
+              "type": "array"
+            },
+            {
+              "id": "cfg-5",
+              "name": "perPage",
+              "value": "100",
+              "type": "string"
+            },
+            {
+              "id": "cfg-6",
+              "name": "staleHours",
+              "value": 12,
+              "type": "number"
+            },
+            {
+              "id": "cfg-7",
+              "name": "warningThreshold",
+              "value": 1,
+              "type": "number"
+            },
+            {
+              "id": "cfg-8",
+              "name": "criticalThreshold",
+              "value": 4,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-001",
+      "name": "Set Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.moodleHost + '/login/token.php' }}",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username"
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "service",
+              "value": "moodle_mobile_app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-token-001",
+      "name": "Get Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        540,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Set Config').first().json.moodleHost + '/webservice/rest/server.php' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_get_forums_by_courses"
+            },
+            {
+              "name": "courseids[0]",
+              "value": "={{ $('Set Config').first().json.courseId }}"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-forums-001",
+      "name": "Get Forums",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        760,
+        600
+      ],
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filtra foros target. Identico al monitor.json — duplicacion intencional\n// para mantener el smoke test independiente del workflow que valida.\nconst cfg = $('Set Config').first().json;\nconst raw = $input.all();\n\nconst allForums = [];\nfor (const item of raw) {\n  if (Array.isArray(item.json)) allForums.push(...item.json);\n  else if (item.json && typeof item.json === 'object') allForums.push(item.json);\n}\n\nconst targetCmids = Array.isArray(cfg.targetCmids) ? cfg.targetCmids : [];\nconst targetSet = new Set(targetCmids.map(Number));\nconst forums = targetCmids.length === 0\n  ? allForums\n  : allForums.filter(f => targetSet.has(Number(f.cmid)));\n\nreturn forums.map((f, i) => ({\n  json: { forumId: f.id, forumName: f.name, cmid: f.cmid },\n  pairedItem: { item: i },\n}));"
+      },
+      "id": "code-filter-forums-001",
+      "name": "Filter Target Forums",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Set Config').first().json.moodleHost + '/webservice/rest/server.php' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "wstoken",
+              "value": "={{ $('Get Token').first().json.token }}"
+            },
+            {
+              "name": "wsfunction",
+              "value": "mod_forum_get_forum_discussions"
+            },
+            {
+              "name": "forumid",
+              "value": "={{ $json.forumId }}"
+            },
+            {
+              "name": "perpage",
+              "value": "={{ $('Set Config').first().json.perPage }}"
+            },
+            {
+              "name": "moodlewsrestformat",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-discussions-001",
+      "name": "Get Discussions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1200,
+        600
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recolecta todas las consultas sin respuesta cuyo created sea anterior\n// a (now - staleHours * 3600). Esas son las consultas que el sistema\n// deberia haber procesado pero siguen pendientes.\n//\n// Si encontramos varias, eso significa que:\n//   - El monitor no las notifico (workflow caido), o\n//   - El responder no las pudo procesar (RAG caido), o\n//   - El docente esta ocupado / de vacaciones (falso positivo).\n// En cualquier caso, vale la pena un Telegram.\n\nconst cfg = $('Set Config').first().json;\nconst staleHours = Number(cfg.staleHours) || 12;\nconst staleSeconds = staleHours * 3600;\nconst nowSec = Math.floor(Date.now() / 1000);\nconst threshold = nowSec - staleSeconds;\n\nconst items = $input.all();\nconst stale = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const data = items[i].json || {};\n  const forumCtx = $('Filter Target Forums').itemMatching(i);\n  const forumName = forumCtx?.json?.forumName || 'Foro desconocido';\n\n  const discussions = Array.isArray(data.discussions) ? data.discussions\n                    : Array.isArray(data) ? data\n                    : [];\n\n  for (const d of discussions) {\n    if (d.numreplies === 0 && Number(d.created) < threshold) {\n      const ageHours = ((nowSec - Number(d.created)) / 3600).toFixed(1);\n      stale.push({\n        discussionId: d.discussion,\n        forumName,\n        title: d.subject || d.name || '(sin titulo)',\n        author: d.userfullname || 'Desconocido',\n        ageHours,\n        url: 'https://tup.sied.utn.edu.ar/mod/forum/discuss.php?d=' + d.discussion,\n      });\n    }\n  }\n}\n\nreturn [{ json: { stale, total: stale.length, staleHours, scannedAt: new Date().toISOString() } }];"
+      },
+      "id": "code-find-stale-001",
+      "name": "Find Stale Unanswered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compone el mensaje Telegram con severidad segun cantidad de consultas\n// pendientes. Tres niveles: OK / warning / critical.\n//\n// El branch de error (Get Token, Get Forums, Get Discussions caidos)\n// llega aca con input.json.error o similar — lo manejamos primero.\n\nconst cfg = $('Set Config').first().json;\nconst input = $input.first().json;\nconst now = new Date().toISOString().slice(0, 16).replace('T', ' ');\n\nconst chainError = input?.error;\nif (chainError) {\n  return [{ json: {\n    chatId: cfg.chatId,\n    text: '🔴 <b>Smoke test Monitor — FALLO</b>\\n'\n        + '🕐 ' + now + '\\n\\n'\n        + 'No se pudo consultar Moodle.\\n'\n        + '<code>' + String(chainError.message || chainError).slice(0, 250) + '</code>',\n    severity: 'critical',\n  } }];\n}\n\nconst stale = input.stale || [];\nconst total = stale.length;\nconst staleHours = input.staleHours;\n\nlet severity, header;\nif (total === 0) {\n  severity = 'ok';\n  header = '🟢 <b>Smoke test Monitor — OK</b>';\n} else if (total < cfg.criticalThreshold) {\n  severity = 'warning';\n  header = '🟡 <b>Smoke test Monitor — pendientes</b>';\n} else {\n  severity = 'critical';\n  header = '🔴 <b>Smoke test Monitor — backlog alto</b>';\n}\n\nconst lines = [header, '🕐 ' + now, ''];\n\nif (total === 0) {\n  lines.push('No hay consultas sin respuesta de mas de ' + staleHours + 'h.');\n  lines.push('El monitor + responder estan atendiendo el flujo.');\n} else {\n  lines.push('📌 ' + total + ' consulta(s) sin respuesta hace mas de ' + staleHours + 'h:');\n  lines.push('');\n  const shown = stale.slice(0, 5);\n  for (const s of shown) {\n    lines.push('• <b>' + s.title + '</b>');\n    lines.push('  📚 ' + s.forumName + '  ·  ⏱ ' + s.ageHours + 'h  ·  👤 ' + s.author);\n    lines.push('  🔗 ' + s.url);\n    lines.push('');\n  }\n  if (total > shown.length) {\n    lines.push('… y ' + (total - shown.length) + ' mas.');\n    lines.push('');\n  }\n  if (severity === 'critical') {\n    lines.push('⚠️ <i>Backlog alto. Revisar si Monitor o Responder estan caidos.</i>');\n  } else {\n    lines.push('ℹ️ <i>Posiblemente solo necesitan atencion del docente.</i>');\n  }\n}\n\nreturn [{ json: {\n  chatId: cfg.chatId,\n  text: lines.join('\\n'),\n  severity,\n  total,\n} }];"
+      },
+      "id": "code-evaluate-001",
+      "name": "Evaluate Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-notify-001",
+      "name": "Notify Result",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1860,
+        500
+      ],
+      "webhookId": "smoke-monitor-notify-001",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Twice Daily": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Config": {
+      "main": [
+        [
+          {
+            "node": "Get Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Token": {
+      "main": [
+        [
+          {
+            "node": "Get Forums",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Forums": {
+      "main": [
+        [
+          {
+            "node": "Filter Target Forums",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Target Forums": {
+      "main": [
+        [
+          {
+            "node": "Get Discussions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Discussions": {
+      "main": [
+        [
+          {
+            "node": "Find Stale Unanswered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Stale Unanswered": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Health": {
+      "main": [
+        [
+          {
+            "node": "Notify Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "smoke-test-monitor-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "smokeTestMonitorMoodleUtn",
+  "tags": []
+}

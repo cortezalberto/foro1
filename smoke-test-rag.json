@@ -1,0 +1,333 @@
+{
+  "name": "Smoke Test RAG (post-ingesta)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 3 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule-001",
+      "name": "Daily Smoke Test",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "query",
+              "value": "¿Qué es la herencia en programación orientada a objetos?",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "topK",
+              "value": 5,
+              "type": "number"
+            },
+            {
+              "id": "cfg-3",
+              "name": "chatId",
+              "value": "1415649706",
+              "type": "string"
+            },
+            {
+              "id": "cfg-4",
+              "name": "minExpectedChunks",
+              "value": 3,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-001",
+      "name": "Set Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.query }}",
+        "options": {
+          "systemPromptTemplate": "Respondé brevemente usando solo el contexto. Si el contexto no alcanza, decilo.\n\nContexto:\n{context}",
+          "returnSourceDocuments": true
+        }
+      },
+      "id": "rag-chain-001",
+      "name": "RAG Smoke Query",
+      "type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+      "typeVersion": 1.7,
+      "position": [
+        560,
+        500
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite-preview",
+        "options": {}
+      },
+      "id": "gemini-flash-001",
+      "name": "Gemini Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        540,
+        720
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "topK": "={{ $('Set Config').first().json.topK }}"
+      },
+      "id": "retriever-vector-001",
+      "name": "Vector Retriever",
+      "type": "@n8n/n8n-nodes-langchain.retrieverVectorStore",
+      "typeVersion": 1,
+      "position": [
+        660,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "load",
+        "pineconeIndex": {
+          "__rl": true,
+          "mode": "list",
+          "value": "moodle-utn",
+          "cachedResultName": "moodle-utn"
+        },
+        "options": {}
+      },
+      "id": "pinecone-load-001",
+      "name": "Pinecone Retrieve",
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePinecone",
+      "typeVersion": 1.3,
+      "position": [
+        780,
+        880
+      ],
+      "credentials": {
+        "pineconeApi": {
+          "id": "g8osAXtGEuLBJENX",
+          "name": "Pinecone account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-embedding-001"
+      },
+      "id": "gemini-embeddings-001",
+      "name": "Gemini Embeddings",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        900,
+        1040
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "qytDXU112DbbMrdK",
+          "name": "Paga"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Evalua el resultado de la query smoke y arma un mensaje Telegram con\n// emoji de severidad. Cubre tanto el branch ok como el error.\n\nconst REQUIRED_METADATA = ['unidad', 'unidadNombre', 'fileId', 'fileName', 'fileUrl', 'modifiedTime', 'ingestedAt'];\n\nconst cfg = $('Set Config').first().json;\nconst input = $input.first().json;\n\nconst now = new Date().toISOString().slice(0, 16).replace('T', ' ');\nconst lines = [];\n\n// Caso 1: el chain fallo (vino por el branch de error de onError)\nconst chainError = input?.error;\nif (chainError) {\n  lines.push('🔴 <b>Smoke test RAG — FALLO</b>');\n  lines.push('🕐 ' + now);\n  lines.push('');\n  lines.push('La cadena RAG no pudo ejecutarse.');\n  lines.push('<code>' + String(chainError.message || chainError).slice(0, 250) + '</code>');\n  lines.push('');\n  lines.push('Posibles causas:');\n  lines.push('• Pinecone no responde');\n  lines.push('• Credencial de Gemini expirada');\n  lines.push('• Mismatch de dimensiones del index');\n  return [{ json: { chatId: cfg.chatId, text: lines.join('\\n'), severity: 'critical' } }];\n}\n\nconst response = input.response ?? input.text ?? '';\nconst sources = input.sourceDocuments ?? [];\nconst sourceCount = sources.length;\n\n// Caso 2: vino respuesta pero sin chunks (o pocos)\nif (sourceCount === 0) {\n  lines.push('🔴 <b>Smoke test RAG — INDEX VACIO</b>');\n  lines.push('🕐 ' + now);\n  lines.push('');\n  lines.push('Pinecone respondio pero no devolvio ningun chunk para la query de smoke.');\n  lines.push('La ingesta probablemente no corrio o quedo el index vacio.');\n  lines.push('');\n  lines.push('Query: <i>' + cfg.query + '</i>');\n  return [{ json: { chatId: cfg.chatId, text: lines.join('\\n'), severity: 'critical' } }];\n}\n\nif (sourceCount < cfg.minExpectedChunks) {\n  lines.push('🟡 <b>Smoke test RAG — pocos chunks</b>');\n  lines.push('🕐 ' + now);\n  lines.push('');\n  lines.push('Pinecone devolvio ' + sourceCount + ' chunks (esperabamos al menos ' + cfg.minExpectedChunks + ').');\n  lines.push('El RAG funciona pero la cobertura es baja para esta query.');\n  lines.push('');\n  lines.push('Query: <i>' + cfg.query + '</i>');\n  return [{ json: { chatId: cfg.chatId, text: lines.join('\\n'), severity: 'warning' } }];\n}\n\n// Caso 3: hay chunks suficientes — chequeamos metadata\nlet missingMetaTotal = 0;\nlet chunksWithMissing = 0;\nfor (const doc of sources) {\n  const meta = doc.metadata || {};\n  let missing = 0;\n  for (const key of REQUIRED_METADATA) {\n    if (meta[key] === undefined || meta[key] === null || meta[key] === '') missing++;\n  }\n  if (missing > 0) {\n    chunksWithMissing++;\n    missingMetaTotal += missing;\n  }\n}\n\n// Distribucion por unidad (util para detectar sesgo)\nconst unidades = {};\nfor (const doc of sources) {\n  const u = (doc.metadata || {}).unidad ?? '?';\n  unidades[u] = (unidades[u] || 0) + 1;\n}\nconst unidadDist = Object.entries(unidades)\n  .map(([k, v]) => 'U' + k + ':' + v)\n  .join(' ');\n\nconst sample = (response || '').replace(/\\s+/g, ' ').trim().slice(0, 200);\n\nif (chunksWithMissing > 0) {\n  lines.push('🟡 <b>Smoke test RAG — metadata incompleta</b>');\n  lines.push('🕐 ' + now);\n  lines.push('');\n  lines.push('📦 Chunks recuperados: ' + sourceCount);\n  lines.push('📊 Distribucion: ' + unidadDist);\n  lines.push('⚠️ Chunks con metadata incompleta: ' + chunksWithMissing + '/' + sourceCount);\n  lines.push('   (' + missingMetaTotal + ' campos faltantes en total)');\n  lines.push('');\n  lines.push('Esto sugiere chunks viejos del workflow original.');\n  lines.push('Considerá borrar el index y re-ingestar con rag.json.');\n  return [{ json: { chatId: cfg.chatId, text: lines.join('\\n'), severity: 'warning' } }];\n}\n\nlines.push('🟢 <b>Smoke test RAG — OK</b>');\nlines.push('🕐 ' + now);\nlines.push('');\nlines.push('📦 Chunks: ' + sourceCount + '   📊 ' + unidadDist);\nlines.push('✅ Metadata completa en todos');\nlines.push('');\nlines.push('<i>Query:</i> ' + cfg.query);\nlines.push('<i>Respuesta:</i> ' + sample + (sample.length >= 200 ? '…' : ''));\nreturn [{ json: { chatId: cfg.chatId, text: lines.join('\\n'), severity: 'ok' } }];"
+      },
+      "id": "code-evaluate-001",
+      "name": "Evaluate Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-notify-001",
+      "name": "Notify Result",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1000,
+        500
+      ],
+      "webhookId": "smoke-test-notify-001",
+      "credentials": {
+        "telegramApi": {
+          "id": "Toi7xPxr8UFWHKpS",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Smoke Test": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Config": {
+      "main": [
+        [
+          {
+            "node": "RAG Smoke Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RAG Smoke Query": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Flash": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "RAG Smoke Query",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Retriever": {
+      "ai_retriever": [
+        [
+          {
+            "node": "RAG Smoke Query",
+            "type": "ai_retriever",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pinecone Retrieve": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Vector Retriever",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Pinecone Retrieve",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Health": {
+      "main": [
+        [
+          {
+            "node": "Notify Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "smoke-test-rag-2026-04-29",
+  "meta": {
+    "instanceId": "598ec986d25c6df54fb0d078300b3fe17c684a42adb35adae449cd6ffe3d8def"
+  },
+  "id": "smokeTestRagMoodleUtn",
+  "tags": []
+}
